@@ -1,0 +1,26 @@
+# Build outputs
+build/
+dist/
+
+# Visual Studio and .NET
+.vs/
+.vscode/
+bin/
+obj/
+*.user
+*.suo
+
+# Runtime data
+settings.json
+*.log
+*.bak
+*.broken-*
+
+# Test artifacts
+*.png.tmp
+test-output/
+*-tests/
+
+# OS files
+Thumbs.db
+Desktop.ini
