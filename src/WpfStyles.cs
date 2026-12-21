@@ -359,7 +359,7 @@ namespace HideTrayIconPlus
             itemTemplate.VisualTree = itemBorder;
             Trigger hover = new Trigger { Property = ComboBoxItem.IsHighlightedProperty, Value = true };
             hover.Setters.Add(new Setter(Border.BackgroundProperty, Brush(HoverColor), "itemBorder"));
-            Trigger selected = new Trigger { property = ComboBoxItem.IsSelectedProperty, Value = true };
+            Trigger selected = new Trigger { Property = ComboBoxItem.IsSelectedProperty, Value = true };
             selected.Setters.Add(new Setter(TextElement.ForegroundProperty, Accent));
             itemTemplate.Triggers.Add(hover);
             itemTemplate.Triggers.Add(selected);
