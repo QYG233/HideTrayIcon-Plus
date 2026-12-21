@@ -23,6 +23,11 @@ internal static class CoreIntegrationTests
 
     public static int Main(string[] args)
     {
+        if (!string.Equals(Environment.GetEnvironmentVariable("HIDETRAYICONPLUS_VM_TESTS"), "I_UNDERSTAND_REAL_SYSTEM_CHANGES", StringComparison.Ordinal))
+        {
+            Console.WriteLine("REFUSED: 此旧版测试会修改真实 Run 启动项并隐藏／重启真实 Windows 安全中心图标。只能在一次性 Windows VM 中显式设置 HIDETRAYICONPLUS_VM_TESTS=I_UNDERSTAND_REAL_SYSTEM_CHANGES 后手动运行。普通验证请运行 build-tests.cmd 和 build-isolated-tests.cmd。");
+            return 2;
+        }
         string root = args.Length > 0 ? args[0] : Path.Combine(Path.GetTempPath(), "TrayPlusTests-" + Guid.NewGuid().ToString("N"));
         if (args.Length < 2) throw new Exception("TestTrayApp.exe path required");
         string testAppPath = args[1];

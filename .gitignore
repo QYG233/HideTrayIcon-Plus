@@ -1,6 +1,7 @@
 # Build outputs
 build/
 dist/
+assets/HideTrayIconPlus.ico
 
 # Visual Studio and .NET
 .vs/
