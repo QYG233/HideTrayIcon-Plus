@@ -43,59 +43,127 @@ namespace HideTrayIconPlus
         {
             public Dictionary<string, List<Process>> Processes { get; set; }
             public Dictionary<int, List<IntPtr>> Windows { get; set; }
+            public Dictionary<int, string> ProcessPaths { get; set; }
         }
 
         public List<TrayItem> GetIcons(AppSettings settings)
         {
-            ScanContext context = CreateScanContext();
-            Dictionary<string, TrayItem> result = new Dictionary<string, TrayItem>(StringComparer.OrdinalIgnoreCase);
-            string ownPath = Process.GetCurrentProcess().MainModule.FileName;
+            return Scan(settings).Items;
+        }
 
-            using (RegistryKey root = Registry.CurrentUser.OpenSubKey(NotifyKey, false))
+        public TrayScanResult Scan(AppSettings settings)
+        {
+            Stopwatch watch = Stopwatch.StartNew();
+            TrayScanResult result = new TrayScanResult();
+            List<TrayItem> candidates = new List<TrayItem>();
+            ScanContext context = null;
+            try
             {
-                if (root != null)
+                context = CreateScanContext();
+                string ownPath = Process.GetCurrentProcess().MainModule.FileName;
+                using (RegistryKey root = Registry.CurrentUser.OpenSubKey(NotifyKey, false))
                 {
-                    foreach (string subKeyName in root.GetSubKeyNames())
+                    if (root != null)
                     {
-                        try
+                        foreach (string subKeyName in root.GetSubKeyNames())
                         {
-                            using (RegistryKey key = root.OpenSubKey(subKeyName, false))
+                            try
                             {
-                                if (key == null) continue;
-                                TrayItem item = ReadItem(key, subKeyName);
-                                if (string.IsNullOrWhiteSpace(item.ExecutablePath)) continue;
-                                if (string.Equals(NormalizePath(item.ExecutablePath), NormalizePath(ownPath), StringComparison.OrdinalIgnoreCase)) continue;
-                                HiddenIcon hidden = settings.FindHidden(item.Identity);
-                                item.IsHidden = hidden != null;
-                                item.IsRunning = HasProcess(item, context);
-                                if (!item.IsHidden && TryLocate(item, context))
+                                using (RegistryKey key = root.OpenSubKey(subKeyName, false))
                                 {
-                                    if (item.ShellState == 1) item.IsHidden = true;
-                                    AddIconImage(item);
-                                    result[item.Identity] = item;
+                                    if (key == null) continue;
+                                    TrayItem item = ReadItem(key, subKeyName);
+                                    if (string.IsNullOrWhiteSpace(item.ExecutablePath)) continue;
+                                    if (string.Equals(NormalizePath(item.ExecutablePath), NormalizePath(ownPath), StringComparison.OrdinalIgnoreCase)) continue;
+                                    result.RegisteredCount++;
+                                    item.IsHidden = settings.FindHidden(item.Identity) != null;
+                                    item.IsRunning = HasProcess(item, context);
+                                    if (item.IsRunning) result.RunningCandidateCount++;
+                                    bool located = TryLocate(item, context);
+                                    if (located)
+                                    {
+                                        item.IsRunning = true;
+                                        if (item.ShellState == 1) item.IsHidden = true;
+                                    }
+                                    if (located || item.IsRunning || item.IsHidden)
+                                    {
+                                        AddIconImage(item);
+                                        candidates.Add(item);
+                                    }
                                 }
                             }
+                            catch (Exception ex)
+                            {
+                                result.FailureCount++;
+                                store.Log("读取托盘项失败：" + ex.Message);
+                            }
                         }
-                        catch (Exception ex) { store.Log("读取托盘项失败：" + ex.Message); }
                     }
                 }
-            }
 
-            foreach (HiddenIcon hidden in settings.HiddenIcons)
-            {
-                if (!result.ContainsKey(hidden.Identity))
+                HashSet<string> sourceIdentities = new HashSet<string>(candidates.Select(x => x.Identity), StringComparer.OrdinalIgnoreCase);
+                foreach (HiddenIcon hidden in settings.HiddenIcons)
                 {
+                    if (sourceIdentities.Contains(hidden.Identity)) continue;
                     TrayItem item = TrayItem.FromHidden(hidden);
                     item.IsRunning = HasProcess(item, context);
+                    if (TryLocate(item, context)) item.IsRunning = true;
                     AddIconImage(item);
-                    result[item.Identity] = item;
+                    candidates.Add(item);
                 }
-            }
 
-            DisposeContext(context);
-            return result.Values.OrderByDescending(x => x.IsRunning)
+                foreach (IGrouping<string, TrayItem> group in candidates.GroupBy(x => x.LiveIdentity, StringComparer.OrdinalIgnoreCase))
+                {
+                    List<TrayItem> aliases = group.ToList();
+                    result.MergedCount += aliases.Count - 1;
+                    result.Items.Add(MergeAliases(aliases, settings, context));
+                }
+                result.UnlocatedCount = result.Items.Count(x => !x.IsLocated);
+            }
+            finally
+            {
+                if (context != null) DisposeContext(context);
+                watch.Stop();
+                result.ElapsedMilliseconds = watch.ElapsedMilliseconds;
+            }
+            result.Items = result.Items.OrderByDescending(x => x.IsLocated)
+                .ThenByDescending(x => x.IsRunning)
                 .ThenBy(x => x.IsHidden)
                 .ThenBy(x => x.DisplayName, StringComparer.CurrentCultureIgnoreCase).ToList();
+            return result;
+        }
+
+        private static TrayItem MergeAliases(List<TrayItem> aliases, AppSettings settings, ScanContext context)
+        {
+            TrayItem selected = aliases.OrderByDescending(x => x.IsLocated)
+                .ThenByDescending(x => settings.FindHidden(x.Identity) != null)
+                .ThenByDescending(x => ProcessPathScore(x, context))
+                .ThenByDescending(x => !string.IsNullOrWhiteSpace(x.ToolTip))
+                .ThenByDescending(x => x.IconImage != null)
+                .First();
+            selected.AliasIdentities.Clear();
+            selected.AliasIdentities.AddRange(aliases.Select(x => x.Identity).Distinct(StringComparer.OrdinalIgnoreCase));
+            selected.IsHidden = aliases.Any(x => x.IsHidden || settings.FindHidden(x.Identity) != null);
+            return selected;
+        }
+
+        private static int ProcessPathScore(TrayItem item, ScanContext context)
+        {
+            string path = NormalizePath(item.ExecutablePath);
+            int score = 0;
+            string ownerPath;
+            if (item.ProcessId != 0 && context.ProcessPaths.TryGetValue(item.ProcessId, out ownerPath) &&
+                string.Equals(path, NormalizePath(ownerPath), StringComparison.OrdinalIgnoreCase)) score += 100;
+            if (MatchingProcesses(item, context).Any(process =>
+            {
+                string processPath;
+                return context.ProcessPaths.TryGetValue(process.Id, out processPath) &&
+                    string.Equals(path, NormalizePath(processPath), StringComparison.OrdinalIgnoreCase);
+            })) score += 80;
+            try { if (File.Exists(ResolveKnownFolderPath(item.ExecutablePath))) score += 20; } catch { }
+            if (item.IconImage != null) score += 5;
+            if (!string.IsNullOrWhiteSpace(item.ToolTip)) score += 2;
+            return score;
         }
 
         private static TrayItem ReadItem(RegistryKey key, string keyName)
@@ -113,7 +181,7 @@ namespace HideTrayIconPlus
             if (guidBytes != null && guidBytes.Length == 16)
             {
                 item.IconGuid = new Guid(guidBytes);
-                item.HasGuid = true;
+                item.HasGuid = item.IconGuid != Guid.Empty;
             }
             else if (guidValue != null)
             {
@@ -121,7 +189,7 @@ namespace HideTrayIconPlus
                 if (Guid.TryParse(Convert.ToString(guidValue), out guid))
                 {
                     item.IconGuid = guid;
-                    item.HasGuid = true;
+                    item.HasGuid = guid != Guid.Empty;
                 }
             }
             return item;
@@ -146,7 +214,8 @@ namespace HideTrayIconPlus
             ScanContext context = new ScanContext
             {
                 Processes = new Dictionary<string, List<Process>>(StringComparer.OrdinalIgnoreCase),
-                Windows = new Dictionary<int, List<IntPtr>>()
+                Windows = new Dictionary<int, List<IntPtr>>(),
+                ProcessPaths = new Dictionary<int, string>()
             };
             foreach (Process process in Process.GetProcesses())
             {
@@ -157,6 +226,7 @@ namespace HideTrayIconPlus
                     context.Processes[process.ProcessName] = list;
                 }
                 list.Add(process);
+                try { context.ProcessPaths[process.Id] = process.MainModule.FileName; } catch { }
             }
             NativeMethods.EnumWindows((hWnd, lParam) =>
             {
@@ -165,6 +235,13 @@ namespace HideTrayIconPlus
                 AddWindow(context, (int)pid, hWnd);
                 return true;
             }, IntPtr.Zero);
+            IntPtr messageWindow = IntPtr.Zero;
+            while ((messageWindow = NativeMethods.FindWindowEx(new IntPtr(-3), messageWindow, null, null)) != IntPtr.Zero)
+            {
+                uint pid;
+                NativeMethods.GetWindowThreadProcessId(messageWindow, out pid);
+                AddWindow(context, (int)pid, messageWindow);
+            }
             return context;
         }
 
@@ -240,37 +317,53 @@ namespace HideTrayIconPlus
         private static bool UpdateShellState(TrayItem item)
         {
             item.ShellState = -1;
-            if (item.OwnerWindow == IntPtr.Zero) return false;
+            bool useGuid = item.HasGuid && item.UseGuidForShell && item.IconGuid != Guid.Empty;
+            if (item.OwnerWindow == IntPtr.Zero && !useGuid)
+            {
+                item.IsLocated = false;
+                return false;
+            }
             NativeMethods.NOTIFYICONIDENTIFIER identifier = NativeMethods.CreateIdentifier(item);
             NativeMethods.RECT rect;
             item.ShellState = NativeMethods.Shell_NotifyIconGetRect(ref identifier, out rect);
-            return item.ShellState >= 0;
+            item.IsLocated = item.ShellState >= 0;
+            return item.IsLocated;
         }
 
         private static bool TryLocate(TrayItem item, ScanContext context)
         {
+            item.IsLocated = false;
+            bool initialGuidMode = item.HasGuid && item.UseGuidForShell && item.IconGuid != Guid.Empty;
             if (UpdateShellState(item)) return true;
             item.OwnerWindow = IntPtr.Zero;
             item.ProcessId = 0;
-            foreach (Process process in MatchingProcesses(item, context))
+            List<IntPtr> allWindows = CandidateWindows(item, context);
+            foreach (IntPtr hWnd in allWindows)
             {
-                List<IntPtr> allWindows = CandidateWindows(item, context);
-                foreach (IntPtr hWnd in allWindows)
+                uint pid;
+                NativeMethods.GetWindowThreadProcessId(hWnd, out pid);
+                if (item.HasGuid && !IsExactProcessPath(item, context, (int)pid)) continue;
+                item.OwnerWindow = hWnd;
+                if (item.HasGuid) item.UseGuidForShell = false;
+                if (UpdateShellState(item))
                 {
-                    uint pid;
-                    NativeMethods.GetWindowThreadProcessId(hWnd, out pid);
-                    if (pid != process.Id) continue;
-                    item.OwnerWindow = hWnd;
-                    if (UpdateShellState(item))
-                    {
-                        item.ProcessId = (int)pid;
-                        item.IsRunning = true;
-                        return true;
-                    }
+                    item.ProcessId = (int)pid;
+                    item.IsRunning = true;
+                    return true;
                 }
             }
+            item.UseGuidForShell = initialGuidMode;
             item.OwnerWindow = IntPtr.Zero;
+            item.ProcessId = 0;
+            item.ShellState = -1;
             return false;
+        }
+
+        private static bool IsExactProcessPath(TrayItem item, ScanContext context, int processId)
+        {
+            string processPath;
+            if (!context.ProcessPaths.TryGetValue(processId, out processPath) || string.IsNullOrWhiteSpace(processPath)) return false;
+            return string.Equals(NormalizePath(item.ExecutablePath), NormalizePath(processPath), StringComparison.OrdinalIgnoreCase);
         }
 
         public TrayOperationResult Hide(TrayItem item)
@@ -380,7 +473,7 @@ namespace HideTrayIconPlus
                             suppressions.Add(hidden.Identity, suppression);
                         }
                         TrayItem item = suppression.Item;
-                        bool located = item.OwnerWindow != IntPtr.Zero && UpdateShellState(item);
+                        bool located = UpdateShellState(item);
                         if (!located)
                         {
                             if (DateTime.UtcNow < suppression.NextDiscovery) continue;
@@ -437,8 +530,7 @@ namespace HideTrayIconPlus
 
         private static string NormalizePath(string path)
         {
-            try { return Path.GetFullPath(ResolveKnownFolderPath(path)).TrimEnd('\\'); }
-            catch { return ResolveKnownFolderPath(path); }
+            return TrayIdentity.NormalizePath(path);
         }
 
         private static void AddIconImage(TrayItem item)

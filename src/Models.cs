@@ -33,14 +33,34 @@ namespace HideTrayIconPlus
         public int? IsPromoted { get; set; }
         public bool IsRunning { get; set; }
         public bool IsHidden { get; set; }
+        public bool IsLocated { get; set; }
+        public bool UseGuidForShell { get; set; }
         public int ShellState { get; set; }
         public IntPtr OwnerWindow { get; set; }
         public int ProcessId { get; set; }
         public Image IconImage { get; set; }
+        public List<string> AliasIdentities { get; private set; }
+
+        public TrayItem()
+        {
+            ShellState = -1;
+            UseGuidForShell = true;
+            AliasIdentities = new List<string>();
+        }
 
         public string Identity
         {
             get { return TrayIdentity.For(ExecutablePath, Uid, HasGuid ? IconGuid.ToString() : null); }
+        }
+
+        public string LiveIdentity
+        {
+            get
+            {
+                if (HasGuid && UseGuidForShell && IconGuid != Guid.Empty) return "G|" + IconGuid.ToString("D");
+                if (IsLocated && OwnerWindow != IntPtr.Zero) return "L|" + OwnerWindow.ToString("X") + "|" + Uid;
+                return "R|" + Identity;
+            }
         }
 
         public string FileName
@@ -67,9 +87,20 @@ namespace HideTrayIconPlus
         {
             get
             {
-                if (IsHidden) return "已隐藏";
+                if (IsHidden) return IsLocated ? "已隐藏" : "隐藏规则";
+                if (!IsLocated) return "待定位";
                 if (IsPromoted == 1) return "任务栏常显";
                 return "溢出菜单";
+            }
+        }
+
+        public string ActivityText
+        {
+            get
+            {
+                if (IsLocated) return "已定位";
+                if (IsRunning) return "运行中 · 待定位";
+                return "未运行";
             }
         }
 
@@ -103,10 +134,26 @@ namespace HideTrayIconPlus
                 ToolTip = hidden.ToolTip,
                 Uid = hidden.Uid,
                 IconGuid = guid,
-                HasGuid = hidden.HasGuid,
+                HasGuid = hidden.HasGuid && guid != Guid.Empty,
                 IsPromoted = hidden.OriginalPromoted,
                 IsHidden = true
             };
+        }
+    }
+
+    public sealed class TrayScanResult
+    {
+        public List<TrayItem> Items { get; set; }
+        public int RegisteredCount { get; set; }
+        public int RunningCandidateCount { get; set; }
+        public int MergedCount { get; set; }
+        public int UnlocatedCount { get; set; }
+        public int FailureCount { get; set; }
+        public long ElapsedMilliseconds { get; set; }
+
+        public TrayScanResult()
+        {
+            Items = new List<TrayItem>();
         }
     }
 
@@ -114,8 +161,27 @@ namespace HideTrayIconPlus
     {
         public static string For(string path, uint uid, string guid)
         {
-            return (path ?? string.Empty).Trim().ToLowerInvariant() + "|" + uid + "|" +
-                   (string.IsNullOrWhiteSpace(guid) ? string.Empty : Guid.Parse(guid).ToString("D"));
+            Guid parsed;
+            bool hasGuid = Guid.TryParse(guid ?? string.Empty, out parsed) && parsed != Guid.Empty;
+            string canonicalPath = NormalizePath(path);
+            return hasGuid
+                ? "G|" + canonicalPath + "|" + parsed.ToString("D")
+                : "L|" + canonicalPath + "|" + uid;
+        }
+
+        public static string NormalizePath(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return string.Empty;
+            try
+            {
+                string expanded = TrayManager.ResolveKnownFolderPath(Environment.ExpandEnvironmentVariables(path.Trim()));
+                return Path.GetFullPath(expanded).TrimEnd('\\').ToLowerInvariant();
+            }
+            catch
+            {
+                try { return TrayManager.ResolveKnownFolderPath(Environment.ExpandEnvironmentVariables(path.Trim())).Trim().ToLowerInvariant(); }
+                catch { return (path ?? string.Empty).Trim().ToLowerInvariant(); }
+            }
         }
     }
 
@@ -140,6 +206,29 @@ namespace HideTrayIconPlus
         public HiddenIcon FindHidden(string identity)
         {
             return HiddenIcons.FirstOrDefault(x => string.Equals(x.Identity, identity, StringComparison.OrdinalIgnoreCase));
+        }
+
+        public AppSettings Snapshot()
+        {
+            return new AppSettings
+            {
+                AutoStart = AutoStart,
+                StealthMode = StealthMode,
+                StartInBackground = StartInBackground,
+                CloseToBackground = CloseToBackground,
+                HotkeyModifiers = HotkeyModifiers,
+                HotkeyKey = HotkeyKey,
+                HiddenIcons = HiddenIcons.Select(x => new HiddenIcon
+                {
+                    RegistryKey = x.RegistryKey,
+                    ExecutablePath = x.ExecutablePath,
+                    ToolTip = x.ToolTip,
+                    Uid = x.Uid,
+                    GuidText = x.GuidText,
+                    HasGuid = x.HasGuid,
+                    OriginalPromoted = x.OriginalPromoted
+                }).ToList()
+            };
         }
     }
 }

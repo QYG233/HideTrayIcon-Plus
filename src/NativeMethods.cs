@@ -69,6 +69,9 @@ namespace HideTrayIconPlus
         [DllImport("user32.dll")]
         public static extern bool EnumThreadWindows(uint threadId, EnumWindowsProc callback, IntPtr lParam);
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, string windowName);
+
         [DllImport("user32.dll")]
         public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
 
@@ -103,6 +106,11 @@ namespace HideTrayIconPlus
         [DllImport("user32.dll")]
         public static extern bool ShowWindowAsync(IntPtr hWnd, int command);
 
+        private static bool UseGuid(TrayItem item)
+        {
+            return item.HasGuid && item.UseGuidForShell && item.IconGuid != Guid.Empty;
+        }
+
         public static NOTIFYICONIDENTIFIER CreateIdentifier(TrayItem item)
         {
             return new NOTIFYICONIDENTIFIER
@@ -110,19 +118,20 @@ namespace HideTrayIconPlus
                 cbSize = Marshal.SizeOf(typeof(NOTIFYICONIDENTIFIER)),
                 hWnd = item.OwnerWindow,
                 uID = item.Uid,
-                guidItem = item.HasGuid ? item.IconGuid : Guid.Empty
+                guidItem = UseGuid(item) ? item.IconGuid : Guid.Empty
             };
         }
 
         public static NOTIFYICONDATA CreateDeleteData(TrayItem item)
         {
+            bool useGuid = UseGuid(item);
             return new NOTIFYICONDATA
             {
                 cbSize = Marshal.SizeOf(typeof(NOTIFYICONDATA)),
                 hWnd = item.OwnerWindow,
                 uID = item.Uid,
-                uFlags = item.HasGuid ? (uint)NIF_GUID : 0,
-                guidItem = item.HasGuid ? item.IconGuid : Guid.Empty,
+                uFlags = useGuid ? (uint)NIF_GUID : 0,
+                guidItem = useGuid ? item.IconGuid : Guid.Empty,
                 szTip = string.Empty,
                 szInfo = string.Empty,
                 szInfoTitle = string.Empty
