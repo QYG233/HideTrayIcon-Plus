@@ -1062,8 +1062,8 @@ namespace HideTrayIconPlus
                 int d = radius * 2;
                 path.AddArc(rectangle.Left, rectangle.Top, d, d, 180, 90);
                 path.AddArc(rectangle.Right - d, rectangle.Top, d, d, 270, 90);
-                path.AddArc(rectangle.Left, rectangle.Bottom - d, d, d, 0, 90);
-                path.AddArc(rectangle.Right - d, rectangle.Bottom - d, d, d, 90, 90);
+                path.AddArc(rectangle.Right - d, rectangle.Bottom - d, d, d, 0, 90);
+                path.AddArc(rectangle.Left, rectangle.Bottom - d, d, d, 90, 90);
                 path.CloseFigure();
                 graphics.FillPath(brush, path);
             }
